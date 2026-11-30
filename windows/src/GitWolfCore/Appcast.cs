@@ -19,7 +19,7 @@ public sealed record AppcastItem(
 
 /// <summary>
 /// The update feed, in the same format as macOS's. Windows has its own file (appcast-windows.xml) and
-/// writes release notes as plain text. Ported from Appcast.swift.
+/// writes release notes as Markdown. Ported from Appcast.swift.
 /// </summary>
 public static class Appcast
 {

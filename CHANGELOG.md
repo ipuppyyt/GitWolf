@@ -6,6 +6,16 @@ All notable changes are documented here. Format based on
 
 ## [Unreleased]
 
+### Added (Windows)
+- **Pull request reviews** (GitHub): read the changes, comment on lines, approve or request changes, and ask people to review.
+- An installer (`setup.exe`) in each release, next to the portable zip.
+- Browser sign-in for github.com, codeberg.org and Azure DevOps without registering an application.
+
+### Changed (Windows)
+- **Add account** has a *Self-hosted server* switch, and offers a password only where the server takes one.
+- Update release notes are shown formatted.
+- Faster refresh while you edit: when only working files change, GitWolf reads just the status instead of the whole history, branches, tags and stashes.
+
 ## [0.2.4] - 2026-11-28
 
 ### Added (macOS)

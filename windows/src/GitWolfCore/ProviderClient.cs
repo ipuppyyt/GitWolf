@@ -193,7 +193,10 @@ public sealed partial class ProviderClient
             else if (Property(root, "error") is { } nested && GetString(nested, "message") is { } n) parts.Add(n);
             // GitHub adds details such as "A pull request already exists for owner:branch".
             if (Property(root, "errors") is { ValueKind: JsonValueKind.Array } errors)
-                parts.AddRange(errors.EnumerateArray().Select(x => GetString(x, "message")).OfType<string>());
+                parts.AddRange(errors.EnumerateArray()
+                    // Reviews report plain strings here, other calls objects.
+                    .Select(x => x.ValueKind == JsonValueKind.String ? x.GetString() : GetString(x, "message"))
+                    .OfType<string>());
             var text = string.Join(": ", parts);
             return text.Length == 0 ? null : text.Length > 600 ? text[..600] + "…" : text;
         }

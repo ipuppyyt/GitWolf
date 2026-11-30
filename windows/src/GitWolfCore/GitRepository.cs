@@ -200,6 +200,33 @@ public sealed partial class GitRepository
         };
     }
 
+    /// <summary>
+    /// A cheaper <see cref="SnapshotAsync"/> for when only working files changed: it runs `status` and
+    /// keeps the refs and history of <paramref name="previous"/>. Null when that can't be relied on, so
+    /// everything has to be read again.
+    /// </summary>
+    public async Task<RepositorySnapshot?> StatusSnapshotAsync(RepositorySnapshot previous)
+    {
+        // A linked worktree or submodule keeps its git data elsewhere, where changes go unnoticed.
+        if (!Directory.Exists(Path.Combine(Root, ".git"))) return null;
+        var status = await StatusAsync();
+        var before = previous.Status;
+        if (status.Branch != before.Branch || status.HeadOid != before.HeadOid || status.Upstream != before.Upstream
+            || status.Ahead != before.Ahead || status.Behind != before.Behind) return null;
+        return new RepositorySnapshot
+        {
+            Status = status,
+            Commits = previous.Commits,
+            Graph = previous.Graph,
+            LocalBranches = previous.LocalBranches,
+            RemoteBranches = previous.RemoteBranches,
+            Tags = previous.Tags,
+            Stashes = previous.Stashes,
+            Remotes = previous.Remotes,
+            Operation = InProgressOperation(),
+        };
+    }
+
     public async Task<WorkingStatus> StatusAsync()
     {
         var data = await Git.RunAsync(["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all"], readOnly: true);

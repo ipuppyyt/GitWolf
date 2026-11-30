@@ -15,13 +15,14 @@ namespace GitWolf.App.Services;
 /// </summary>
 internal static class AccountDialogs
 {
-    private enum Method { Browser, Token, Password }
-
     private sealed class Form
     {
         public readonly ComboBox Kind = new() { Header = "Provider", HorizontalAlignment = HorizontalAlignment.Stretch };
         public readonly ComboBox Method = new() { Header = "Sign in with", HorizontalAlignment = HorizontalAlignment.Stretch };
-        public readonly TextBox Host = new() { Header = "Host" };
+        public readonly ToggleSwitch SelfHosted = new() { Header = "Self-hosted server" };
+        public readonly TextBox Host = new() { Header = "Host", PlaceholderText = "git.company.com" };
+        public readonly TextBlock HostHint = Ui.Text(
+            "Your server, for example git.company.com or https://git.company.com:8443.", 12, secondary: true);
         public readonly TextBox Username = new() { Header = "Username" };
         public readonly PasswordBox Secret = new() { PlaceholderText = "Paste here" };
         public readonly TextBox ClientId = new() { Header = "OAuth client ID" };
@@ -47,8 +48,14 @@ internal static class AccountDialogs
         var form = new Form();
         foreach (var kind in Enum.GetValues<ProviderKind>()) form.Kind.Items.Add(kind.Title());
         ProviderKind Kind() => (ProviderKind)Math.Max(0, form.Kind.SelectedIndex);
-        Method Chosen() => (form.Method.SelectedItem as ComboBoxItem)?.Tag as Method? ?? Method.Token;
-        (string Host, string? Scheme)? Server() => ProviderAccount.CleanHost(form.Host.Text);
+        SignInMethod Chosen() => (form.Method.SelectedItem as ComboBoxItem)?.Tag as SignInMethod? ?? SignInMethod.Token;
+        // What the user picked, or the usual way for this kind of server until they pick.
+        var wanted = SignInMethod.Browser;
+        (string Host, string? Scheme)? Server() =>
+            ProviderAccount.CleanHost(form.SelfHosted.IsOn ? form.Host.Text : Kind().DefaultHost());
+        // The built-in application where there is one, otherwise the one typed.
+        string ClientId() => (Server() is { } found ? OAuthClients.BuiltInFor(Kind(), found.Host) : null)
+            ?? form.ClientId.Text.Trim();
 
         Uri? devicePage = null;
         var copy = Ui.Button("Copy code", () => Dialogs.Copy(form.Code.Text));
@@ -60,7 +67,8 @@ internal static class AccountDialogs
         var content = new StackPanel { Spacing = 12, Width = 420 };
         foreach (var element in new UIElement[]
         {
-            form.Kind, form.Method, form.Host, form.Username, form.ClientId, form.ClientSecret, form.Secret,
+            form.Kind, form.SelfHosted, form.Host, form.HostHint, form.Method, form.Username, form.ClientId,
+            form.ClientSecret, form.Secret,
             form.Redirect, form.Hint, form.TokenPage, form.Device, form.Working, form.Status,
         })
             content.Children.Add(element);
@@ -84,33 +92,38 @@ internal static class AccountDialogs
                 var kind = Kind();
                 var server = Server();
                 var host = server?.Host ?? "";
-                var oauth = kind.SupportsOAuth(host);
-                if (form.Method.Items.OfType<ComboBoxItem>().Any(i => i.Tag is Method.Browser) != oauth
-                    || form.Method.Items.Count == 0)
+                Show(form.SelfHosted, kind.HasSelfHosted());
+                Show(form.Host, form.SelfHosted.IsOn);
+                Show(form.HostHint, form.SelfHosted.IsOn);
+
+                var methods = kind.SignInMethods(host);
+                if (!form.Method.Items.OfType<ComboBoxItem>().Select(i => (SignInMethod)i.Tag).SequenceEqual(methods))
                 {
-                    var previous = form.Method.Items.Count == 0 ? Method.Browser : Chosen();
                     form.Method.Items.Clear();
-                    foreach (var method in Enum.GetValues<Method>())
-                        if (method != Method.Browser || oauth)
-                            form.Method.Items.Add(new ComboBoxItem { Content = method.ToString(), Tag = method });
-                    form.Method.SelectedItem = form.Method.Items.OfType<ComboBoxItem>()
-                        .FirstOrDefault(i => i.Tag is Method m && m == previous) ?? form.Method.Items[0];
+                    foreach (var method in methods)
+                        form.Method.Items.Add(new ComboBoxItem { Content = method.ToString(), Tag = method });
                 }
+                // A way that isn't offered here falls back to the first one that is.
+                form.Method.SelectedIndex = Math.Max(0, methods.ToList().IndexOf(wanted));
+
                 var chosen = Chosen();
-                var browser = chosen == Method.Browser;
-                Show(form.Username, !browser && (kind.NeedsUsername() || chosen == Method.Password));
+                var browser = chosen == SignInMethod.Browser;
+                var builtIn = browser && OAuthClients.BuiltInFor(kind, host) is not null;
+                Show(form.Username, !browser && (kind.NeedsUsername() || chosen == SignInMethod.Password));
                 Show(form.Secret, !browser);
-                form.Secret.Header = chosen == Method.Password ? "Password" : kind.SecretName();
-                Show(form.ClientId, browser);
+                form.Secret.Header = chosen == SignInMethod.Password ? "Password" : kind.SecretName();
+                Show(form.ClientId, browser && !builtIn);
                 Show(form.ClientSecret, browser && kind.OAuthNeedsClientSecret());
-                Show(form.Redirect, browser && kind.Flow() == OAuthFlow.Pkce);
-                form.Hint.Text = browser
-                    ? kind.OAuthSetupHint(host.Length > 0 ? host : kind.DefaultHost())
-                    : chosen == Method.Password
-                        ? "Many hosts (GitHub, GitLab) no longer accept passwords for Git over HTTPS; use a token there."
-                        : kind.ScopeHint();
-                var page = chosen == Method.Token && server is { } s && s.Scheme is null
-                    && Uri.TryCreate(kind.TokenPageUrl(s.Host), UriKind.Absolute, out var url) ? url : null;
+                Show(form.Redirect, browser && !builtIn && kind.Flow() == OAuthFlow.Pkce);
+                form.Hint.Text = builtIn
+                    ? "You’ll approve GitWolf in your browser. No token to copy."
+                    : browser
+                        ? kind.OAuthSetupHint(host.Length > 0 ? host : kind.DefaultHost())
+                        : chosen == SignInMethod.Password
+                            ? "Some hosts no longer accept passwords for Git over HTTPS; use a token there."
+                            : kind.ScopeHint();
+                var page = chosen == SignInMethod.Token && server is { Scheme: null } plain
+                    && Uri.TryCreate(kind.TokenPageUrl(plain.Host), UriKind.Absolute, out var url) ? url : null;
                 form.TokenPage.NavigateUri = page;
                 form.TokenPage.Content = $"Create a {kind.SecretName().ToLowerInvariant()} on {host}";
                 Show(form.TokenPage, page is not null);
@@ -118,9 +131,10 @@ internal static class AccountDialogs
                 dialog.PrimaryButtonText = browser ? "Sign in" : "Add";
                 dialog.IsPrimaryButtonEnabled = running is null && server is not null && chosen switch
                 {
-                    Method.Browser => form.ClientId.Text.Trim().Length > 0
+                    SignInMethod.Browser => ClientId().Length > 0
                         && (!kind.OAuthNeedsClientSecret() || form.ClientSecret.Password.Trim().Length > 0),
-                    Method.Password => form.Secret.Password.Trim().Length > 0 && form.Username.Text.Trim().Length > 0,
+                    SignInMethod.Password => form.Secret.Password.Trim().Length > 0
+                        && form.Username.Text.Trim().Length > 0,
                     _ => form.Secret.Password.Trim().Length > 0
                         && (!kind.NeedsUsername() || form.Username.Text.Trim().Length > 0),
                 };
@@ -134,15 +148,25 @@ internal static class AccountDialogs
         // A client ID typed for a host before is filled in again.
         void RecallClientId() => form.ClientId.Text = Server() is { } s ? accounts.ClientId(s.Host) ?? "" : "";
 
-        form.Kind.SelectionChanged += (_, _) =>
+        // Another provider or another kind of server starts over.
+        void StartOver()
         {
-            var current = form.Host.Text.Trim();
-            if (current.Length == 0 || Enum.GetValues<ProviderKind>().Any(k => k.DefaultHost() == current))
-                form.Host.Text = Kind().DefaultHost();
-            // A secret typed for one provider must not be sent to another.
+            wanted = Kind().DefaultSignIn(form.SelfHosted.IsOn);
+            // A secret typed for one server must not be sent to another.
             Clear(form);
             RecallClientId();
             Update();
+        }
+        form.Kind.SelectionChanged += (_, _) =>
+        {
+            if (!Kind().HasSelfHosted()) form.SelfHosted.IsOn = false;
+            form.Host.Text = "";
+            StartOver();
+        };
+        form.SelfHosted.Toggled += (_, _) =>
+        {
+            form.Host.Text = "";
+            StartOver();
         };
         var lastHost = "";
         form.Host.TextChanged += (_, _) =>
@@ -156,13 +180,12 @@ internal static class AccountDialogs
             }
             Update();
         };
-        // Self-hosted servers: the provider is picked from the name once the field is left.
-        form.Host.LostFocus += (_, _) =>
+        form.Method.SelectionChanged += (_, _) =>
         {
-            if (Server() is { } s && ProviderKindExtensions.Guess(s.Host) is { } guessed && guessed != Kind())
-                form.Kind.SelectedIndex = (int)guessed;
+            if (updating) return;
+            wanted = Chosen();
+            Update();
         };
-        form.Method.SelectionChanged += (_, _) => Update();
         form.Username.TextChanged += (_, _) => Update();
         form.ClientId.TextChanged += (_, _) => Update();
         form.Secret.PasswordChanged += (_, _) => Update();
@@ -173,7 +196,14 @@ internal static class AccountDialogs
         {
             // In this order: choosing the provider and typing the host reset what comes after them.
             form.Kind.SelectedIndex = (int)again.Kind;
-            form.Host.Text = again.Scheme is { } scheme ? $"{scheme}://{again.Host}" : again.Host;
+            if (again.Host != again.Kind.DefaultHost() || again.Scheme is not null)
+            {
+                form.SelfHosted.IsOn = true;
+                form.Host.Text = again.Scheme is { } scheme ? $"{scheme}://{again.Host}" : again.Host;
+            }
+            // The way the account was added, where it is still offered.
+            wanted = again.UsesPassword == true ? SignInMethod.Password
+                : again.OAuthClientId is not null ? SignInMethod.Browser : SignInMethod.Token;
         }
         Update();
         if (again?.OAuthClientId is { } known) form.ClientId.Text = known;
@@ -185,10 +215,10 @@ internal static class AccountDialogs
             if (running is not null || Server() is not { } server) return;
             var (kind, method) = (Kind(), Chosen());
             var (username, secret) = (form.Username.Text.Trim(), form.Secret.Password.Trim());
-            var (clientId, clientSecret) = (form.ClientId.Text.Trim(), form.ClientSecret.Password.Trim());
+            var (clientId, clientSecret) = (ClientId(), form.ClientSecret.Password.Trim());
             running = new CancellationTokenSource();
             var token = running.Token;
-            Control[] inputs = [form.Kind, form.Method, form.Host, form.Username, form.Secret, form.ClientId, form.ClientSecret];
+            Control[] inputs = [form.Kind, form.SelfHosted, form.Method, form.Host, form.Username, form.Secret, form.ClientId, form.ClientSecret];
             foreach (var input in inputs) input.IsEnabled = false;
             dialog.IsPrimaryButtonEnabled = false;
             Show(form.Working, true);
@@ -196,7 +226,7 @@ internal static class AccountDialogs
             form.Status.Text = "";
             try
             {
-                if (method == Method.Browser)
+                if (method == SignInMethod.Browser)
                 {
                     var account = new ProviderAccount(kind, server.Host, "", scheme: server.Scheme, oauthClientId: clientId);
                     var tokens = await SignInAsync(account, clientId,
@@ -206,12 +236,14 @@ internal static class AccountDialogs
                     var login = await Task.Run(() => new ProviderClient(signedIn, tokens.AccessToken).CurrentUserAsync(), token);
                     token.ThrowIfCancellationRequested();
                     account = account.With(login);
-                    accounts.RememberClientId(account.Host, clientId);
+                    // Only a typed ID is worth remembering.
+                    if (OAuthClients.BuiltInFor(kind, account.Host) is null)
+                        accounts.RememberClientId(account.Host, clientId);
                     accounts.AddOAuth(account, tokens);
                 }
                 else
                 {
-                    var password = method == Method.Password;
+                    var password = method == SignInMethod.Password;
                     form.Status.Text = "Verifying…";
                     var account = await VerifyAsync(new ProviderAccount(kind, server.Host,
                         kind.NeedsUsername() || password ? username : "", password, server.Scheme), secret, token);
@@ -277,10 +309,9 @@ internal static class AccountDialogs
             var login = await Task.Run(() => new ProviderClient(account, secret).CurrentUserAsync(), token);
             return account.Kind.NeedsUsername() || password ? account : account.With(login);
         }
-        catch (ProviderException e) when (e.IsUnauthorized && password
-            && account.Kind is ProviderKind.GitHub or ProviderKind.GitLab)
+        catch (ProviderException e) when (e.IsUnauthorized && password && account.Kind == ProviderKind.GitLab)
         {
-            // These APIs reject passwords; Git itself may still accept them, so the account is kept.
+            // GitLab's API rejects passwords; Git itself may still accept them, so the account is kept.
             return account;
         }
     }

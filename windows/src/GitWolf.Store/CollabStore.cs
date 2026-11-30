@@ -23,6 +23,9 @@ public sealed class CollabStore(CollabKind kind, Func<Task<ProviderConnection?>>
     public event PropertyChangedEventHandler? PropertyChanged;
 
     public CollabKind Kind { get; } = kind;
+    /// <summary>The review of a pull request, where the provider supports it.</summary>
+    public ReviewStore Review { get; } = new(connect);
+    public bool CanReview { get; private set; }
     public IReadOnlyList<CollabItem> Items { get; private set; } = [];
     public bool IsLoading { get; private set; }
     public bool HasMore { get; private set; }
@@ -99,8 +102,9 @@ public sealed class CollabStore(CollabKind kind, Func<Task<ProviderConnection?>>
         _loadedAt = null;
         _commentsFor = null;
         (Items, Comments, RepositoryLabels) = ([], [], []);
-        (IsLoading, IsLoadingComments, HasMore, CanWrite) = (false, false, false, false);
+        (IsLoading, IsLoadingComments, HasMore, CanWrite, CanReview) = (false, false, false, false, false);
         (Error, ActionError, CommentsError, SelectedNumber) = (null, null, null, null);
+        Review.Reset();
         Notify();
     }
 
@@ -131,6 +135,7 @@ public sealed class CollabStore(CollabKind kind, Func<Task<ProviderConnection?>>
             Items = replacing ? result : [.. Items, .. result.Where(n => Items.All(i => i.Number != n.Number))];
             _loadedAt = DateTimeOffset.UtcNow;
             CanWrite = connection.SignedIn && client.Account.Kind.SupportsWriting(Kind, client.Account.Host);
+            CanReview = CanWrite && Kind == CollabKind.PullRequest && client.SupportsReviews;
             if (SelectedNumber is not null && Selected is null) SelectedNumber = null;
         }
         catch (ProviderException e)

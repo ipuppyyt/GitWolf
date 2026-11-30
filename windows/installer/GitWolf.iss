@@ -1,4 +1,4 @@
-; The Windows installer, built by .github/workflows/release.yml with Inno Setup 6.3 or later:
+; The Windows installer, built by .github/workflows/release.yml with Inno Setup 6.7 or later:
 ;   ISCC /DAppVersion=1.2.3 /DSourceDir=<built app> /DOutputDir=<folder> GitWolf.iss
 ; It installs for the current user only, without administrator rights, so that the in-app updater can
 ; replace the files.
@@ -11,6 +11,10 @@
 #endif
 #ifndef OutputDir
   #error OutputDir is not defined
+#endif
+
+#if Ver < EncodeVer(6, 7, 0)
+  #error Inno Setup 6.7 or later is needed
 #endif
 
 #define Program "GitWolf.App.exe"
@@ -41,23 +45,23 @@ UninstallDisplayIcon={app}\{#Program}
 UninstallDisplayName=GitWolf
 Compression=lzma2
 SolidCompression=yes
-WizardStyle=modern
-; Drawn from assets/gitwolf-icon.svg by tools/make-icon.ps1.
-WizardImageFile=wizard-100.bmp,wizard-150.bmp,wizard-200.bmp
-WizardSmallImageFile=wizard-small-100.bmp,wizard-small-150.bmp,wizard-small-200.bmp
-
-[Tasks]
-Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
+; The interface is one screen (Interface.iss), so the pages that only ask for choices are off.
+WizardStyle=modern dark windows11 hidebevels
+; Also the background of the logo pictures.
+WizardBackColor=#1E1F25
+WizardImageFile=
+WizardSmallImageFile=
+DisableDirPage=yes
+DisableReadyPage=yes
 
 [Files]
+; Drawn from assets/gitwolf-icon.svg by tools/make-icon.ps1. First, so they unpack quickly.
+Source: "logo-*.bmp"; Flags: dontcopy
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{autoprograms}\GitWolf"; Filename: "{app}\{#Program}"
-Name: "{autodesktop}\GitWolf"; Filename: "{app}\{#Program}"; Tasks: desktopicon
-
-[Run]
-Filename: "{app}\{#Program}"; Description: "{cm:LaunchProgram,GitWolf}"; Flags: nowait postinstall skipifsilent
+Name: "{autodesktop}\GitWolf"; Filename: "{app}\{#Program}"; Check: WantsDesktopIcon
 
 [UninstallDelete]
 ; What an in-app update may have left. Nothing else is removed that the installer didn't put there.
@@ -89,3 +93,5 @@ begin
   if CurUninstallStep = usUninstall then
     RemoveOutsideAccess;
 end;
+
+#include "Interface.iss"

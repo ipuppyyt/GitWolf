@@ -160,6 +160,8 @@ public sealed class CollabDetailView : UserControl
         var row = Ui.Row(8);
         if (item.Url is { } url) row.Children.Add(Ui.Button("Open on web", () => _ = Launcher.LaunchUriAsync(url)));
         if (!collab.CanWrite) return row;
+        if (collab.CanReview)
+            row.Children.Add(Ui.Button("Review changes", () => _ = ReviewAsync(collab, item)));
         var pull = collab.Kind == CollabKind.PullRequest;
         var word = pull ? "pull request" : "issue";
         if (pull && item.State == CollabState.Open && !item.IsDraft)
@@ -190,6 +192,11 @@ public sealed class CollabDetailView : UserControl
         }
         if (collab.RepositoryLabels.Count > 0) row.Children.Add(LabelsButton(collab, item));
         return row;
+    }
+
+    private async Task ReviewAsync(CollabStore collab, CollabItem item)
+    {
+        if (await ReviewDialog.ShowAsync(XamlRoot, collab.Review, item)) await collab.LoadAsync();
     }
 
     private static UIElement LabelsButton(CollabStore collab, CollabItem item)

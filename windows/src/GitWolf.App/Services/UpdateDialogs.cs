@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using GitWolf.App.Views;
 using GitWolf.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -55,11 +56,10 @@ internal static class UpdateDialogs
         var content = new StackPanel { Spacing = 12, MinWidth = 400 };
         content.Children.Add(Text($"You have {current}. GitWolf restarts to finish installing."));
         if (release.Notes.Length > 0)
-            // Plain text: nothing from the feed is rendered or made clickable.
+            // Formatted, but nothing from the feed can be clicked and no image or HTML is loaded.
             content.Children.Add(new ScrollViewer
             {
-                MaxHeight = 260,
-                Content = new TextBlock { Text = release.Notes, TextWrapping = TextWrapping.Wrap, FontSize = 12.5 },
+                MaxHeight = 260, Content = MarkdownView.Create(release.Notes, links: false),
             });
         var dialog = Dialog(root, $"GitWolf {release.Version} is available", content);
         dialog.PrimaryButtonText = "Install and Relaunch";

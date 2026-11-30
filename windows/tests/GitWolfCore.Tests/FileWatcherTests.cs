@@ -23,6 +23,39 @@ public sealed class FileWatcherTests
         Assert.Equal(expected, FileWatcher.IsRelevant(path));
     }
 
+    [Theory]
+    [InlineData(@"C:\repo\.git", true)]
+    [InlineData(@"C:\repo\.git\refs\heads\main", true)]
+    [InlineData(@"C:\repo\sub\.git\index", true)]
+    [InlineData(@"C:\repo\.gitignore", false)]
+    [InlineData(@"C:\repo\.github\workflows\ci.yml", false)]
+    public void IsMetadata_MatchesOnlyTheGitFolder(string path, bool expected) =>
+        Assert.Equal(expected, FileWatcher.IsMetadata(path));
+
+    [Fact]
+    public async Task Events_SayWhetherGitDataChanged()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"gitwolf-watch-{Guid.NewGuid()}");
+        Directory.CreateDirectory(Path.Combine(dir, ".git"));
+        try
+        {
+            using var watcher = new FileWatcher(dir, latency: TimeSpan.FromMilliseconds(200));
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            File.WriteAllText(Path.Combine(dir, "a.txt"), "hello");
+            await watcher.Events.ReadAsync(cts.Token);
+            Assert.False(watcher.TakeMetadataChange());
+
+            File.WriteAllText(Path.Combine(dir, ".git", "HEAD"), "ref: refs/heads/main");
+            await watcher.Events.ReadAsync(cts.Token);
+            Assert.True(watcher.TakeMetadataChange());
+            Assert.False(watcher.TakeMetadataChange());
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch (IOException) { /* best effort */ }
+        }
+    }
+
     [Fact]
     public async Task Events_FiresOnFileChange()
     {

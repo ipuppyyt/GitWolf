@@ -25,6 +25,10 @@ public sealed partial class RepositoryStore : INotifyPropertyChanged, IDisposabl
     private int _commitLimit;
     private Task? _refreshTask;
     private bool _needsRefresh;
+    /// <summary>The next pass must read refs and history, not only the status.</summary>
+    private bool _needsFull;
+    private RepositorySnapshot? _lastRead;
+    private int _lastLimit;
     private int _diffToken;
     private int _commitToken;
     private int? _selectionAnchor;
@@ -169,7 +173,8 @@ public sealed partial class RepositoryStore : INotifyPropertyChanged, IDisposabl
     {
         try
         {
-            await foreach (var change in watcher.Events.ReadAllAsync(token)) _ = RequestRefresh();
+            await foreach (var change in watcher.Events.ReadAllAsync(token))
+                _ = Refresh(full: watcher.TakeMetadataChange());
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -245,9 +250,12 @@ public sealed partial class RepositoryStore : INotifyPropertyChanged, IDisposabl
     // MARK: Refresh
 
     /// <summary>Coalesced: requests made during a refresh cause exactly one more pass.</summary>
-    public Task RequestRefresh()
+    public Task RequestRefresh() => Refresh(full: true);
+
+    private Task Refresh(bool full)
     {
         if (_lifetime.IsCancellationRequested) return Task.CompletedTask;
+        _needsFull |= full;
         if (_refreshTask is { IsCompleted: false })
         {
             _needsRefresh = true;
@@ -269,31 +277,38 @@ public sealed partial class RepositoryStore : INotifyPropertyChanged, IDisposabl
 
     private async Task PerformRefreshAsync()
     {
+        var full = _needsFull;
+        _needsFull = false;
         try
         {
             var repo = Repo;
             var limit = _commitLimit;
+            var previous = full || limit != _lastLimit ? null : _lastRead;
             var started = Stopwatch.GetTimestamp();
-            var (snapshot, extras) = await Task.Run(async () =>
+            var (snapshot, extras, readAll) = await Task.Run(async () =>
             {
-                var read = await repo.SnapshotAsync(limit);
-                return (read, await ReadExtrasAsync(repo, read.Status));
+                var partial = previous is null ? null : await repo.StatusSnapshotAsync(previous);
+                var read = partial ?? await repo.SnapshotAsync(limit);
+                return (read, await ReadExtrasAsync(repo, read.Status), partial is null);
             });
             if (_lifetime.IsCancellationRequested) return;
             // Before the snapshot, so rows drawn for it already know which files use LFS.
             Untrusted = null;
             ApplyExtras(extras.Bisect, extras.Lfs, extras.Shallow);
             Apply(snapshot);
-            if (snapshot.Commits.Count >= LargeHistory && Stopwatch.GetElapsedTime(started) > SlowRefresh)
+            (_lastRead, _lastLimit) = (snapshot, limit);
+            if (readAll && snapshot.Commits.Count >= LargeHistory && Stopwatch.GetElapsedTime(started) > SlowRefresh)
                 SpeedUpHistory(repo);
         }
         catch (UntrustedRepositoryException e)
         {
+            _lastRead = null;
             // Compared by fingerprint, so one question per set of settings, not one per refresh.
             if (Untrusted?.Fingerprint != e.Risk.Fingerprint) Untrusted = e.Risk;
         }
         catch (Exception e)
         {
+            _lastRead = null;
             Trace.TraceWarning($"Refresh failed: {e.GetType().Name}");
             if (!IsLoaded) ErrorMessage = e.Message;
         }

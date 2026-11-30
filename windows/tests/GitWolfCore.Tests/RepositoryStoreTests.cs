@@ -56,6 +56,32 @@ public sealed class RepositoryStoreTests : IDisposable
     });
 
     [Fact]
+    public void WatchedChangesShowUpWhetherOrNotGitDataChanged() => SingleThread.Run(async () =>
+    {
+        using var store = await DirtyRepoStoreAsync();
+        store.Start();
+        await Until(() => store.IsLoaded);
+
+        File.WriteAllText(Path.Combine(_dir, "new.txt"), "x");
+        await Until(() => store.Status.Untracked.Count == 1);
+
+        var git = new GitRunner(_dir);
+        await git.RunAsync(["add", "."]);
+        await git.RunAsync(["commit", "-m", "outside"]);
+        await Until(() => store.Commits[0].Subject == "outside");
+    });
+
+    private static async Task Until(Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(20);
+        while (!condition())
+        {
+            Assert.True(DateTime.UtcNow < deadline, "The store never caught up.");
+            await Task.Delay(50);
+        }
+    }
+
+    [Fact]
     public void SelectionFollowsAFileThatGetsStaged() => SingleThread.Run(async () =>
     {
         using var store = await DirtyRepoStoreAsync();
