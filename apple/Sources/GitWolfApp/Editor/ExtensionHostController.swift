@@ -244,10 +244,19 @@ final class ExtensionHostController {
 
     private func uri(_ path: String) -> String { root.appendingPathComponent(path).absoluteString }
 
+    private static func real(_ path: String) -> String {
+        guard let resolved = realpath(path, nil) else { return path }
+        defer { free(resolved) }
+        return String(cString: resolved)
+    }
+
+    /// The path inside the repository for a `file://` URI, or nil for files outside it. Compares real paths too, because the
+    /// host may report `/private/tmp/...` for a repository opened as `/tmp/...`.
     private func relative(_ uri: String) -> String? {
         guard uri.hasPrefix("file://"), let path = URL(string: uri)?.path else { return nil }
-        for base in [root.standardizedFileURL.path, root.resolvingSymlinksInPath().path] where path.hasPrefix(base + "/") {
-            return String(path.dropFirst(base.count + 1))
+        let bases = Set([root.path, Self.real(root.path)])
+        for candidate in [path, Self.real(path)] {
+            for base in bases where candidate.hasPrefix(base + "/") { return String(candidate.dropFirst(base.count + 1)) }
         }
         return nil
     }
