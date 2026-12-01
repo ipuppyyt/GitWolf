@@ -46,6 +46,7 @@ struct EditorWelcomeSheet: View {
 
     private var themeSection: some View {
         section("Theme") {
+            let _ = ExtensionManager.shared.revision
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 4), spacing: 10) {
                 ForEach(EditorTheme.all) { theme in
                     let selected = settings.themeID == theme.id
@@ -84,20 +85,45 @@ struct EditorWelcomeSheet: View {
 
     private var iconSection: some View {
         section("File and folder icons") {
+            let _ = ExtensionManager.shared.revision
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 10) {
                 ForEach(IconPack.allCases) { pack in
-                    let selected = settings.iconPack == pack
-                    Button { settings.iconPack = pack } label: {
+                    let selected = settings.iconPack == pack && settings.iconThemeID.isEmpty
+                    Button { settings.iconPack = pack; settings.iconThemeID = "" } label: {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack(spacing: 8) {
-                                PackIcon(pack: pack, path: "src/", isFolder: true, size: 18)
-                                PackIcon(pack: pack, path: "main.swift", isFolder: false, size: 18)
-                                PackIcon(pack: pack, path: "README.md", isFolder: false, size: 18)
-                                PackIcon(pack: pack, path: "app.tsx", isFolder: false, size: 18)
+                                PackIcon(pack: pack, path: "src/", isFolder: true, size: 18, allowExtensionTheme: false)
+                                PackIcon(pack: pack, path: "main.swift", isFolder: false, size: 18, allowExtensionTheme: false)
+                                PackIcon(pack: pack, path: "README.md", isFolder: false, size: 18, allowExtensionTheme: false)
+                                PackIcon(pack: pack, path: "app.tsx", isFolder: false, size: 18, allowExtensionTheme: false)
                             }
                             .frame(height: 20)
                             Text(pack.name).fontWeight(.medium)
                             Text(pack.detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 92, alignment: .leading).padding(12)
+                        .background(selected ? Theme.brand.opacity(0.14) : Color.primary.opacity(0.04),
+                                    in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(selected ? Theme.brand : .clear))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                ForEach(ExtensionManager.shared.iconThemes) { theme in
+                    let selected = settings.iconThemeID == theme.id
+                    Button { settings.iconThemeID = theme.id } label: {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 8) {
+                                ForEach(["src/", "main.swift", "README.md", "app.tsx"], id: \.self) { sample in
+                                    if let icon = ExtensionManager.shared.icon(themeID: theme.id, name: (sample as NSString).lastPathComponent, isFolder: sample.hasSuffix("/"), expanded: false) {
+                                        ThemedIcon(icon: icon, size: 18)
+                                    }
+                                }
+                            }
+                            .frame(height: 20)
+                            Text(theme.label).fontWeight(.medium)
+                            Text(theme.extensionName).font(.caption).foregroundStyle(.secondary)
                             Spacer(minLength: 0)
                         }
                         .frame(maxWidth: .infinity, minHeight: 92, alignment: .leading).padding(12)

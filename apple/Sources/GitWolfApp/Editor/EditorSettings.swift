@@ -9,6 +9,11 @@ extension NSColor {
     }
 }
 
+struct ThemeOverlay: Sendable {
+    let colors: [String: String]
+    let rules: [[String: String]]
+}
+
 struct EditorTheme: Identifiable, Sendable {
     let id: String
     let name: String
@@ -19,6 +24,7 @@ struct EditorTheme: Identifiable, Sendable {
     let string: UInt32
     let number: UInt32
     let keyword: UInt32
+    var overlay: ThemeOverlay?
 
     var isSystem: Bool { id == "system" }
     private static func dynamic(dark: UInt32, light: UInt32) -> NSColor {
@@ -44,7 +50,11 @@ struct EditorTheme: Identifiable, Sendable {
     var colorScheme: ColorScheme? { dark.map { $0 ? .dark : .light } }
     var isDark: Bool { dark ?? (NSAppearance.currentDrawing().bestMatch(from: [.darkAqua, .aqua]) == .darkAqua) }
 
-    static let all: [EditorTheme] = [
+    nonisolated(unsafe) static var fromExtensions: [EditorTheme] = []
+
+    static var all: [EditorTheme] { builtIn + fromExtensions }
+
+    static let builtIn: [EditorTheme] = [
         EditorTheme(id: "system", name: "System", dark: nil, background: 0, foreground: 0, comment: 0, string: 0, number: 0, keyword: 0),
         EditorTheme(id: "gitwolf-dark", name: "GitWolf Dark", dark: true, background: 0x1B1D23, foreground: 0xD8DAE0,
                     comment: 0x6B7280, string: 0xF2A65A, number: 0x7FB2FF, keyword: 0xC792EA),
@@ -62,7 +72,7 @@ struct EditorTheme: Identifiable, Sendable {
                     comment: 0x93A1A1, string: 0x2AA198, number: 0xD33682, keyword: 0x859900),
     ]
 
-    static func named(_ id: String) -> EditorTheme { all.first { $0.id == id } ?? all[0] }
+    static func named(_ id: String) -> EditorTheme { all.first { $0.id == id } ?? builtIn[0] }
 
     func css(_ hex: UInt32) -> String { String(format: "#%06X", hex) }
 }
@@ -150,6 +160,7 @@ final class EditorSettings {
     var welcomed: Bool { didSet { UserDefaults.standard.set(welcomed, forKey: "editor.welcomed") } }
     var themeID: String { didSet { UserDefaults.standard.set(themeID, forKey: "editor.theme") } }
     var iconPack: IconPack { didSet { UserDefaults.standard.set(iconPack.rawValue, forKey: "editor.iconPack") } }
+    var iconThemeID: String { didSet { UserDefaults.standard.set(iconThemeID, forKey: "editor.iconTheme") } }
     var fontSize: Double { didSet { UserDefaults.standard.set(fontSize, forKey: "editor.fontSize") } }
     var tabSize: Int { didSet { UserDefaults.standard.set(tabSize, forKey: "editor.tabSize") } }
     var wordWrap: Bool { didSet { UserDefaults.standard.set(wordWrap, forKey: "editor.wordWrap") } }
@@ -164,6 +175,7 @@ final class EditorSettings {
         welcomed = d.bool(forKey: "editor.welcomed")
         themeID = d.string(forKey: "editor.theme") ?? "system"
         iconPack = IconPack(rawValue: d.string(forKey: "editor.iconPack") ?? "") ?? .colourful
+        iconThemeID = d.string(forKey: "editor.iconTheme") ?? ""
         fontSize = d.object(forKey: "editor.fontSize") as? Double ?? 13
         tabSize = d.object(forKey: "editor.tabSize") as? Int ?? 4
         wordWrap = d.bool(forKey: "editor.wordWrap")

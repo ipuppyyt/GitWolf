@@ -1,0 +1,5 @@
+{
+  "name": "lsp", "publisher": "gw", "version": "1.0.0", "main": "./extension.js",
+  "activationEvents": ["onLanguage:fixturelsp"],
+  "contributes": { "languages": [{ "id": "fixturelsp", "extensions": [".flsp"] }] }
+}

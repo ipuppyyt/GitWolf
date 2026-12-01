@@ -1,0 +1,8 @@
+{
+  "name": "fake", "publisher": "gw", "version": "1.0.0", "main": "./extension.js",
+  "activationEvents": ["onLanguage:fixture"],
+  "contributes": {
+    "languages": [{ "id": "fixture", "extensions": [".fix"] }],
+    "configuration": { "properties": { "fixture.level": { "type": "number", "default": 3 }, "fixture.nested.flag": { "type": "boolean", "default": true } } }
+  }
+}

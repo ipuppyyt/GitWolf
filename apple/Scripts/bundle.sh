@@ -28,6 +28,12 @@ cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 Scripts/fetch-monaco.sh
 cp -R Resources/monaco "$APP/Contents/Resources/monaco"
 cp Scripts/gitwolf "$APP/Contents/Resources/gitwolf"
+# Extension host: the VS Code API shim (Resources/exthost) and the pinned Node.js runtime it runs on (docs/EXTENSION-HOST.md).
+Scripts/fetch-node.sh
+cp -R Resources/exthost "$APP/Contents/Resources/exthost"
+mkdir -p "$APP/Contents/Resources/node/bin"
+cp Resources/node/bin/node "$APP/Contents/Resources/node/bin/node"
+cp Resources/node/LICENSE "$APP/Contents/Resources/node/LICENSE"
 # Translations: every Resources/<lang>.lproj folder (see Scripts/extract-strings.py).
 for lproj in Resources/*.lproj; do [ -d "$lproj" ] && cp -R "$lproj" "$APP/Contents/Resources/"; done
 
@@ -51,6 +57,12 @@ SP="$APP/Contents/Frameworks/Sparkle.framework"
 for item in "$SP"/Versions/B/XPCServices/*.xpc "$SP/Versions/B/Autoupdate" "$SP/Versions/B/Updater.app" "$SP"; do
   [ -e "$item" ] && codesign "${OPTS[@]}" "$item"
 done
+# Node needs its own entitlements (JIT); sign it before the app that contains it.
+if [ "${HARDENED:-}" = "1" ]; then
+  codesign "${OPTS[@]}" --entitlements Resources/Node.entitlements "$APP/Contents/Resources/node/bin/node"
+else
+  codesign "${OPTS[@]}" "$APP/Contents/Resources/node/bin/node"
+fi
 if [ "${HARDENED:-}" = "1" ]; then
   codesign "${OPTS[@]}" --entitlements Resources/GitWolf.entitlements "$APP"
 else

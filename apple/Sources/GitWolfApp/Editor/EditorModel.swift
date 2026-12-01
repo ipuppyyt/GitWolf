@@ -62,6 +62,7 @@ final class EditorModel {
     var status: [String: Character] = [:]
     var tabs: [EditorTab] = []
     var selected: String?
+    var extensionDetail: ExtensionTarget?
     var jump: (path: String, line: Int)?
     var errorMessage: String?
     var query = ""
@@ -71,6 +72,7 @@ final class EditorModel {
     private var searchTask: Task<Void, Never>?
     private var saveTask: Task<Void, Never>?
     let host = MonacoHost()
+    let extensionHost: ExtensionHostController
     let gitPanel: GitPanelModel
     var languages: [String: String] = [:]
     var cursor = (line: 1, column: 1)
@@ -116,6 +118,7 @@ final class EditorModel {
         self.root = root
         git = GitRunner(workingDirectory: root)
         gitPanel = GitPanelModel(root: root)
+        extensionHost = ExtensionHostController(root: root, monaco: host)
         gitPanel.didChange = { [weak self] in Task { await self?.refreshOnActivate() } }
         host.onDirty = { [weak self] path, dirty in self?.markDirty(path, dirty) }
         host.onSave = { [weak self] path in Task { await self?.save(path) } }
@@ -126,6 +129,7 @@ final class EditorModel {
         host.onFind = { [weak self] body in self?.applyFind(body) }
         host.onFindRequest = { [weak self] replace in self?.openFind(replace: replace) }
         host.onLanguage = { [weak self] path, name in self?.languages[path] = name }
+        extensionHost.onOpenFile = { [weak self] path, line in self?.open(path, line: line) }
     }
 
     var title: String { root.lastPathComponent }
@@ -218,6 +222,7 @@ final class EditorModel {
     // MARK: Tabs
 
     func open(_ path: String, line: Int? = nil, pin: Bool = false) {
+        extensionDetail = nil
         if let line { jump = (path, line) }
         reveal(path)
         if let index = tabs.firstIndex(where: { $0.id == path }) {

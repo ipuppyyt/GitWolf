@@ -5,6 +5,7 @@ import SwiftUI
 struct EditorWindowView: View {
     @State private var model: EditorModel
     @State private var settings = EditorSettings.shared
+    @State private var extensions = ExtensionManager.shared
     @State private var quickOpen = false
     @State private var showWelcome = !EditorSettings.shared.welcomed
     @State private var closing: String?
@@ -12,7 +13,7 @@ struct EditorWindowView: View {
     @State private var controlsWidth: CGFloat = 230
     @FocusState private var searchFocused: Bool
 
-    enum Activity: String, CaseIterable { case files, search, git }
+    enum Activity: String, CaseIterable { case files, search, git, extensions }
 
     init(root: URL) {
         _model = State(initialValue: EditorModel(root: root))
@@ -37,6 +38,7 @@ struct EditorWindowView: View {
                     statusBar
                 }
                 .editorPanel(fill: Color(nsColor: settings.theme.backgroundColor), notch: CGSize(width: notchWidth, height: Self.notchHeight))
+                .overlay(alignment: .bottomTrailing) { ExtensionNotices(host: model.extensionHost).padding(.trailing, 14).padding(.bottom, 40) }
                 topBar
                     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { controlsWidth = $0 }
                     .padding(.trailing, Self.notchInset).padding(.top, (Self.notchHeight - Self.controlHeight) / 2)
@@ -55,6 +57,10 @@ struct EditorWindowView: View {
         .frame(minWidth: 820, minHeight: 500)
         .navigationTitle("\(model.title) • GitWolf IDE")
         .task { await model.reload() }
+        .task(id: extensions.revision) {
+            model.host.extensions(extensions.payload())
+            model.extensionHost.sync()
+        }
         .focusedSceneValue(\.editor, model)
         .onChange(of: model.settingsRequested) { _, value in if value { showWelcome = true; model.settingsRequested = false } }
         .onChange(of: model.searchRequested) { _, value in if value { activity = .search; DispatchQueue.main.async { searchFocused = true }; model.searchRequested = false } }
@@ -68,6 +74,12 @@ struct EditorWindowView: View {
         .sheet(isPresented: $showWelcome) {
             EditorWelcomeSheet(settings: settings, isFirstRun: !settings.welcomed) { showWelcome = false }
                 .modifier(ThemedChrome(theme: settings.theme))
+        }
+        .alert("Run “\(model.extensionHost.trustRequest?.displayName ?? "")”?", isPresented: Binding(get: { model.extensionHost.trustRequest != nil }, set: { _ in })) {
+            Button("Trust and Run") { if let item = model.extensionHost.trustRequest { model.extensionHost.grantTrust(item) } }
+            Button("Not Now", role: .cancel) { if let item = model.extensionHost.trustRequest { model.extensionHost.declineTrust(item) } }
+        } message: {
+            Text("This extension from \(model.extensionHost.trustRequest?.publisher ?? "") contains code. Running it lets it do anything you can do on this Mac: read and change your files, use the network and start programs. Only continue if you trust its publisher.")
         }
         .alert("Error", isPresented: Binding(get: { model.errorMessage != nil }, set: { if !$0 { model.errorMessage = nil } })) {
             Button("OK") { model.errorMessage = nil }
@@ -132,6 +144,7 @@ struct EditorWindowView: View {
             activityButton(.files, "doc.on.doc", "Files")
             activityButton(.search, "magnifyingglass", "Search")
             activityButton(.git, "arrow.triangle.branch", "Source Control", badge: model.gitPanel.badge)
+            activityButton(.extensions, "puzzlepiece.extension", "Extensions")
             Spacer()
         }
         .padding(.top, 10)
@@ -188,6 +201,8 @@ struct EditorWindowView: View {
                 }
             case .git:
                 GitPanelView(panel: model.gitPanel) { model.open($0) }
+            case .extensions:
+                ExtensionsPanel(manager: extensions, runtime: model.extensionHost, selected: model.extensionDetail?.id) { model.extensionDetail = $0 }
             }
         }
     }
@@ -206,7 +221,7 @@ struct EditorWindowView: View {
                         } else {
                             Color.clear.frame(width: 10, height: 1)
                         }
-                        PackIcon(pack: settings.iconPack, path: node.id, isFolder: isFolder)
+                        PackIcon(pack: settings.iconPack, path: node.id, isFolder: isFolder, expanded: model.expanded.contains(node.id))
                         Text(node.name).lineLimit(1)
                         Spacer(minLength: 4)
                         if !isFolder, let mark = model.status[node.id] {
@@ -263,8 +278,22 @@ struct EditorWindowView: View {
         HStack(spacing: 0) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 0) {
+                    if let target = model.extensionDetail {
+                        HStack(spacing: 6) {
+                            Image(systemName: "puzzlepiece.extension").font(.system(size: 11, weight: .semibold))
+                            Text(target.title).lineLimit(1)
+                            Button { model.extensionDetail = nil } label: {
+                                Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).frame(width: 14, height: 14)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .padding(.horizontal, 12).frame(height: Self.controlHeight)
+                        .modifier(RowHighlight(selected: true, fill: accentFill, capsule: true))
+                        .padding(.horizontal, 2)
+                    }
                     ForEach(model.tabs) { tab in
-                        let isSelected = tab.id == model.selected
+                        let isSelected = tab.id == model.selected && model.extensionDetail == nil
                         HStack(spacing: 6) {
                             Text(tab.name).italic(!tab.pinned).lineLimit(1)
                             Button { requestClose(tab.id) } label: {
@@ -279,14 +308,14 @@ struct EditorWindowView: View {
                         .modifier(RowHighlight(selected: isSelected, fill: accentFill, capsule: true))
                         .padding(.horizontal, 2)
                         .contentShape(Rectangle())
-                        .onTapGesture { model.selected = tab.id }
+                        .onTapGesture { model.extensionDetail = nil; model.selected = tab.id }
                         .simultaneousGesture(TapGesture(count: 2).onEnded { model.pin(tab.id) })
                         .help(tab.id)
                     }
                 }
             }
             Spacer(minLength: 0)
-            if let tab = model.current, tab.hasPreview {
+            if let tab = model.current, tab.hasPreview, model.extensionDetail == nil {
                 ModeSwitch(mode: tab.mode) { model.setMode($0, for: tab.id) }
                     .padding(.trailing, 6)
             }
@@ -297,7 +326,9 @@ struct EditorWindowView: View {
     }
 
     @ViewBuilder private var editor: some View {
-        if let tab = model.current {
+        if let target = model.extensionDetail {
+            ExtensionDetailView(target: target, manager: extensions, runtime: model.extensionHost, theme: settings.theme)
+        } else if let tab = model.current {
             if tab.unreadable {
                 ContentUnavailable(title: "Can’t display this file", detail: "It is binary or larger than 4 MB.")
             } else if tab.hasPreview, tab.mode == .preview {
@@ -327,6 +358,10 @@ struct EditorWindowView: View {
         HStack(spacing: 12) {
             Text(model.selected ?? model.root.path).lineLimit(1).truncationMode(.middle)
             Spacer()
+            ForEach(model.extensionHost.statusItems.sorted { $0.priority > $1.priority }) { item in
+                Button { if let command = item.command { model.extensionHost.runCommand(command) } } label: { Text(item.text) }
+                    .buttonStyle(.plain).help(item.tooltip ?? item.extensionID)
+            }
             if let path = model.selected {
                 Text("Ln \(model.cursor.line), Col \(model.cursor.column)")
                 Text(model.languages[path] ?? "Plain Text")
@@ -658,11 +693,15 @@ private struct SnapshotProbe: NSViewRepresentable {
         guard let output = env["GITWOLF_EDITOR_SNAPSHOT"] else { return view }
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
             if let file = env["GITWOLF_EDITOR_FILE"] { model.open(file) }
+            if let id = env["GITWOLF_EDITOR_EXTENSION"], let item = ExtensionManager.shared.installed.first(where: { $0.id == id }) { model.extensionDetail = .installed(item) }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
             if let command = env["GITWOLF_EDITOR_COMMAND"] {
                 if command == "find" { model.openFind(replace: true); model.setSearch(env["GITWOLF_EDITOR_SEARCH"] ?? "let") } else { model.command(command) }
             }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+            if let js = env["GITWOLF_EDITOR_JS"] { model.host.webView.evaluateJavaScript(js) { value, error in print("[js]", value ?? "nil", error.map { "\($0)" } ?? "") } }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
             guard let content = view.window?.contentView?.superview ?? view.window?.contentView, let rep = content.bitmapImageRepForCachingDisplay(in: content.bounds) else { exit(1) }

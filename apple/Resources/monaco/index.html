@@ -11,9 +11,13 @@
 </head>
 <body>
 <div id="root"></div>
+<script src="tm/textmate.js"></script>
+<script src="tm/oniguruma.js"></script>
 <script src="vs/loader.js"></script>
 <script>
 const post = (message) => { try { window.webkit.messageHandlers.gw.postMessage(message); } catch (e) {} };
+window.addEventListener('error', e => post({ type: 'log', message: 'error: ' + e.message + ' @' + e.filename + ':' + e.lineno + ' ' + (e.error && e.error.stack || '') }));
+window.addEventListener('unhandledrejection', e => post({ type: 'log', message: 'rejection: ' + (e.reason && e.reason.message || e.reason) }));
 require.config({ paths: { vs: 'vs' } });
 
 const special = {
@@ -33,6 +37,8 @@ require(['vs/editor/editor.main'], () => {
   const saved = new Map();
   let current = null;
   let applying = false;
+  let extensionHandles = [];
+  const builtinLanguages = new Set(monaco.languages.getLanguages().map(l => l.id));
 
   const editor = monaco.editor.create(document.getElementById('root'), {
     model: null, automaticLayout: true, minimap: { enabled: false },
@@ -54,6 +60,69 @@ require(['vs/editor/editor.main'], () => {
   fstate.onFindReplaceStateChange(() => post(snapshot()));
   editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyF, () => post({ type: 'findRequest', replace: false }));
   editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Alt | monaco.KeyCode.KeyF, () => post({ type: 'findRequest', replace: true }));
+
+  let onigResolve;
+  const onigBuffer = new Promise(resolve => { onigResolve = resolve; });
+  let onigReady = null;
+  function loadOnig() {
+    if (!onigReady) {
+      onigReady = onigBuffer.then(buffer => onig.loadWASM(buffer)).then(() => ({
+        createOnigScanner: sources => new onig.OnigScanner(sources),
+        createOnigString: text => new onig.OnigString(text),
+      }));
+    }
+    return onigReady;
+  }
+
+  const builtinGrammars = new Map();
+  const grammarWaiters = new Map();
+  function builtinGrammar(scope) {
+    if (!builtinGrammars.has(scope)) {
+      builtinGrammars.set(scope, new Promise(resolve => { grammarWaiters.set(scope, resolve); post({ type: 'grammar', scope }); }));
+    }
+    return builtinGrammars.get(scope);
+  }
+
+  class TMState {
+    constructor(stack) { this.stack = stack; }
+    clone() { return new TMState(this.stack); }
+    equals(other) { return other instanceof TMState && (other.stack === this.stack || (this.stack && this.stack.equals(other.stack))); }
+  }
+
+  async function applyGrammars(list) {
+    if (!list.length) return;
+    try {
+      const lib = await loadOnig();
+      const sources = new Map(list.map(g => [g.scopeName, g.json]));
+      const registry = new vscodetextmate.Registry({
+        onigLib: Promise.resolve(lib),
+        loadGrammar: async scope => {
+          const text = sources.has(scope) ? sources.get(scope) : await builtinGrammar(scope);
+          return text ? vscodetextmate.parseRawGrammar(text, scope + '.json') : null;
+        },
+      });
+      for (const g of list) {
+        if (!g.language) continue;
+        let grammar;
+        try { grammar = await registry.loadGrammar(g.scopeName); } catch (e) { post({ type: 'log', message: 'load failed ' + g.scopeName + ': ' + (e && e.message || e) }); continue; }
+        if (!grammar) continue;
+        monaco.languages.setTokensProvider(g.language, {
+          getInitialState: () => new TMState(vscodetextmate.INITIAL),
+          tokenize(line, state) {
+            let result;
+            try { result = grammar.tokenizeLine(line, state.stack); } catch (e) { post({ type: 'log', message: 'tokenize: ' + (e && e.message || e) }); throw e; }
+            return {
+              endState: new TMState(result.ruleStack),
+              tokens: result.tokens.map(t => ({ startIndex: t.startIndex, scopes: t.scopes[t.scopes.length - 1] })),
+            };
+          },
+        });
+        models.forEach(m => {
+          if (m.getLanguageId() === g.language) { monaco.editor.setModelLanguage(m, 'plaintext'); monaco.editor.setModelLanguage(m, g.language); }
+        });
+      }
+    } catch (e) { post({ type: 'log', message: 'grammar: ' + (e && e.message || e) }); }
+  }
 
   function languageFor(path) {
     const name = path.split('/').pop().toLowerCase();
@@ -87,12 +156,120 @@ require(['vs/editor/editor.main'], () => {
   editor.onDidChangeCursorPosition(e => post({ type: 'cursor', line: e.position.lineNumber, column: e.position.column }));
   editor.onDidChangeModelContent(() => { if (current && !applying) reportDirty(current); });
 
+  // ---- extension host bridge: providers, diagnostics and commands of VS Code extensions running in the host process.
+  const ext = {
+    enabled: false, handles: new Map(), commands: new Map(), markers: new Map(), calls: new Map(), nextReq: 1, opener: null,
+    pathOf(model) { return model.uri.path.slice(1); },
+    docOpen(path, model) {
+      if (ext.enabled) post({ type: 'doc', event: 'open', path, languageId: model.getLanguageId(), version: model.getVersionId(), text: model.getValue() });
+      else post({ type: 'doc', event: 'lang', path, languageId: model.getLanguageId() });
+    },
+    call(method, handle, model, payload, token) {
+      return new Promise(resolve => {
+        const reqId = ext.nextReq++;
+        ext.calls.set(reqId, resolve);
+        post(Object.assign({ type: 'extRequest', reqId, handle, method, path: model ? ext.pathOf(model) : (current || '') }, payload || {}));
+        if (token) token.onCancellationRequested(() => { if (ext.calls.delete(reqId)) { post({ type: 'extCancel', reqId }); resolve(null); } });
+      });
+    },
+    applyMarkers(path) {
+      const model = models.get(path);
+      if (!model) return;
+      ext.markers.forEach((list, key) => {
+        const [owner, p] = key.split('\u0000');
+        if (p !== path) return;
+        monaco.editor.setModelMarkers(model, owner, list.map(m => Object.assign({}, m, {
+          relatedInformation: (m.relatedInformation || []).map(r => Object.assign({}, r, { resource: monaco.Uri.parse(r.resource) })),
+        })));
+      });
+    },
+    reset() {
+      ext.handles.forEach(list => list.forEach(d => d.dispose()));
+      ext.handles.clear();
+      ext.commands.forEach(d => d.dispose());
+      ext.commands.clear();
+      ext.markers.forEach((_, key) => { const [owner, p] = key.split('\u0000'); const m = models.get(p); if (m) monaco.editor.setModelMarkers(m, owner, []); });
+      ext.markers.clear();
+      ext.calls.forEach(resolve => resolve(null));
+      ext.calls.clear();
+    },
+    register(handle, kind, langs, extra) {
+      const rangeOf = (model, position) => {
+        const w = model.getWordUntilPosition(position);
+        return { startLineNumber: position.lineNumber, endLineNumber: position.lineNumber, startColumn: w.startColumn, endColumn: w.endColumn };
+      };
+      const pos = p => ({ position: { lineNumber: p.lineNumber, column: p.column } });
+      const locations = r => r && r.map(l => ({ uri: monaco.Uri.parse(l.uri), range: l.range }));
+      const L = monaco.languages;
+      let list = [];
+      const make = {
+        completion: () => L.registerCompletionItemProvider(langs, {
+          triggerCharacters: extra.triggerCharacters,
+          async provideCompletionItems(model, position, context, token) {
+            const r = await ext.call('complete', handle, model, Object.assign(pos(position), { context: { triggerKind: context.triggerKind, triggerCharacter: context.triggerCharacter } }), token);
+            if (!r) return { suggestions: [] };
+            const fallback = rangeOf(model, position);
+            r.suggestions.forEach(s => { s._gwItem = s.id; if (!s.range) s.range = fallback; });
+            return r;
+          },
+          async resolveCompletionItem(item, token) {
+            if (!item._gwItem || !current) return item;
+            const r = await ext.call('resolve', handle, models.get(current), { itemId: item._gwItem }, token);
+            return r ? Object.assign(item, r, { range: r.range || item.range, _gwItem: item._gwItem }) : item;
+          },
+        }),
+        hover: () => L.registerHoverProvider(langs, { async provideHover(model, position, token) { return await ext.call('hover', handle, model, pos(position), token) || null; } }),
+        definition: () => L.registerDefinitionProvider(langs, { async provideDefinition(model, position, token) { return locations(await ext.call('definition', handle, model, pos(position), token)); } }),
+        declaration: () => L.registerDeclarationProvider(langs, { async provideDeclaration(model, position, token) { return locations(await ext.call('declaration', handle, model, pos(position), token)); } }),
+        typeDefinition: () => L.registerTypeDefinitionProvider(langs, { async provideTypeDefinition(model, position, token) { return locations(await ext.call('typeDefinition', handle, model, pos(position), token)); } }),
+        implementation: () => L.registerImplementationProvider(langs, { async provideImplementation(model, position, token) { return locations(await ext.call('implementation', handle, model, pos(position), token)); } }),
+        references: () => L.registerReferenceProvider(langs, { async provideReferences(model, position, context, token) {
+          return locations(await ext.call('references', handle, model, Object.assign(pos(position), { context: { includeDeclaration: context.includeDeclaration } }), token));
+        } }),
+        documentSymbol: () => L.registerDocumentSymbolProvider(langs, { displayName: extra.extensionId, async provideDocumentSymbols(model, token) { return await ext.call('symbols', handle, model, {}, token) || []; } }),
+        documentFormatting: () => L.registerDocumentFormattingEditProvider(langs, { displayName: extra.extensionId, async provideDocumentFormattingEdits(model, options, token) {
+          return await ext.call('format', handle, model, { options: { tabSize: options.tabSize, insertSpaces: options.insertSpaces } }, token) || [];
+        } }),
+        documentRangeFormatting: () => L.registerDocumentRangeFormattingEditProvider(langs, { displayName: extra.extensionId, async provideDocumentRangeFormattingEdits(model, range, options, token) {
+          return await ext.call('formatRange', handle, model, { range, options: { tabSize: options.tabSize, insertSpaces: options.insertSpaces } }, token) || [];
+        } }),
+        codeAction: () => L.registerCodeActionProvider(langs, { async provideCodeActions(model, range, context, token) {
+          const r = await ext.call('codeAction', handle, model, { range, context: { markers: context.markers, only: context.only, trigger: context.trigger } }, token);
+          const actions = (r || []).map(a => Object.assign({}, a, { diagnostics: a.markers }));
+          return { actions, dispose() {} };
+        } }, { providedCodeActionKinds: extra.kinds }),
+      };
+      if (make[kind]) list = [].concat(make[kind]());
+      ext.handles.set(handle, list);
+    },
+  };
+  monaco.editor.onDidChangeModelLanguage(e => {
+    post({ type: 'doc', event: 'language', path: ext.pathOf(e.model), languageId: e.model.getLanguageId() });
+  });
+  monaco.editor.registerEditorOpener({
+    openCodeEditor(source, resource, selection) {
+      const path = resource.path.slice(1);
+      if (!ext.enabled || resource.scheme !== 'file') return false;
+      const line = selection ? (selection.startLineNumber || selection.lineNumber || 1) : 1;
+      if (models.has(path) && current === path) return false;
+      post({ type: 'extOpen', path, line, column: selection ? (selection.startColumn || selection.column || 1) : 1 });
+      return true;
+    },
+  });
+
   window.gw = {
     open(path, text) {
       if (models.has(path)) return;
       const model = monaco.editor.createModel(text, languageFor(path), monaco.Uri.file('/' + path));
       models.set(path, model);
       saved.set(path, model.getAlternativeVersionId());
+      model.onDidChangeContent(e => {
+        if (!ext.enabled) return;
+        post({ type: 'doc', event: 'change', path, version: model.getVersionId(),
+               changes: e.changes.map(c => ({ range: c.range, rangeOffset: c.rangeOffset, rangeLength: c.rangeLength, text: c.text })) });
+      });
+      ext.docOpen(path, model);
+      ext.applyMarkers(path);
     },
     show(path, line) {
       const model = models.get(path);
@@ -112,11 +289,15 @@ require(['vs/editor/editor.main'], () => {
       const model = models.get(path);
       if (!model) return;
       if (current === path) { editor.setModel(null); current = null; }
+      if (ext.enabled) post({ type: 'doc', event: 'close', path });
       model.dispose();
       models.delete(path); views.delete(path); saved.delete(path);
     },
     text(path) { const m = models.get(path); return m ? m.getValue() : null; },
-    markSaved(path) { const m = models.get(path); if (m) { saved.set(path, m.getAlternativeVersionId()); reportDirty(path); } },
+    markSaved(path) {
+      const m = models.get(path);
+      if (m) { saved.set(path, m.getAlternativeVersionId()); reportDirty(path); if (ext.enabled) post({ type: 'doc', event: 'save', path }); }
+    },
     replace(path, text) {
       const m = models.get(path);
       if (!m) return;
@@ -136,6 +317,43 @@ require(['vs/editor/editor.main'], () => {
       editor.updateOptions({ fontSize: o.fontSize, tabSize: o.tabSize, wordWrap: o.wordWrap ? 'on' : 'off',
                              lineHeight: Math.round(o.fontSize * 1.55) });
       models.forEach(m => m.updateOptions({ tabSize: o.tabSize }));
+    },
+    grammar(scope, text) { const resolve = grammarWaiters.get(scope); grammarWaiters.delete(scope); if (resolve) resolve(text); },
+    setOnig(base64) {
+      const bytes = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
+      onigResolve(bytes.buffer);
+    },
+    extensions(p) {
+      extensionHandles.forEach(d => d.dispose());
+      extensionHandles = [];
+      (p.languages || []).forEach(l => {
+        try {
+          monaco.languages.register({ id: l.id, extensions: l.extensions, aliases: l.aliases, filenames: l.filenames });
+          if (l.config && !builtinLanguages.has(l.id)) {
+            const pair = x => Array.isArray(x) ? { open: x[0], close: x[1] } : x;
+            const config = Object.assign({}, l.config);
+            if (config.autoClosingPairs) config.autoClosingPairs = config.autoClosingPairs.map(pair);
+            if (config.surroundingPairs) config.surroundingPairs = config.surroundingPairs.map(pair);
+            monaco.languages.setLanguageConfiguration(l.id, config);
+          }
+        } catch (e) { post({ type: 'log', message: 'language ' + l.id + ': ' + (e && e.message || e) }); }
+      });
+      (p.snippets || []).forEach(group => {
+        extensionHandles.push(monaco.languages.registerCompletionItemProvider(group.language, {
+          provideCompletionItems(model, position) {
+            const word = model.getWordUntilPosition(position);
+            const range = { startLineNumber: position.lineNumber, endLineNumber: position.lineNumber, startColumn: word.startColumn, endColumn: word.endColumn };
+            const suggestions = [];
+            group.items.forEach(s => s.prefixes.forEach(prefix => suggestions.push({
+              label: prefix, kind: monaco.languages.CompletionItemKind.Snippet, insertText: s.body, detail: s.detail,
+              documentation: s.name, insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet, range,
+            })));
+            return { suggestions };
+          },
+        }));
+      });
+      models.forEach((m, path) => { const id = languageFor(path); if (m.getLanguageId() !== id) monaco.editor.setModelLanguage(m, id); });
+      applyGrammars(p.grammars || []);
     },
     command(id) { editor.focus(); editor.trigger('gitwolf', id, null); },
     findStart(replace) {
@@ -165,6 +383,30 @@ require(['vs/editor/editor.main'], () => {
     findSelectAll() { finder.selectAllMatches(); },
     findClose() { finder.closeFindWidget(); fstate.change({ isRevealed: false }, false); editor.focus(); },
     focus() { editor.focus(); },
+    ext: {
+      enable(on) {
+        ext.enabled = !!on;
+        if (!on) { ext.reset(); return; }
+        models.forEach((model, path) => ext.docOpen(path, model));
+      },
+      reset() { ext.reset(); },
+      register(handle, kind, langs, extra) { try { ext.register(handle, kind, langs, extra || {}); } catch (e) { post({ type: 'log', message: 'register ' + kind + ': ' + (e && e.message || e) }); } },
+      unregister(handle) { const list = ext.handles.get(handle); if (list) { list.forEach(d => d.dispose()); ext.handles.delete(handle); } },
+      markers(owner, path, list) {
+        const key = owner + '\u0000' + path;
+        if (list.length) ext.markers.set(key, list); else ext.markers.delete(key);
+        const model = models.get(path);
+        if (model) monaco.editor.setModelMarkers(model, owner, list.map(m => Object.assign({}, m, {
+          relatedInformation: (m.relatedInformation || []).map(r => Object.assign({}, r, { resource: monaco.Uri.parse(r.resource) })),
+        })));
+      },
+      result(reqId, value) { const resolve = ext.calls.get(reqId); ext.calls.delete(reqId); if (resolve) resolve(value); },
+      command(id) {
+        if (ext.commands.has(id)) return;
+        ext.commands.set(id, monaco.editor.registerCommand(id, (accessor, ...args) => post({ type: 'extCommand', id, args })));
+      },
+      uncommand(id) { const d = ext.commands.get(id); if (d) { d.dispose(); ext.commands.delete(id); } },
+    },
   };
   post({ type: 'ready' });
 });

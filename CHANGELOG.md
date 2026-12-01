@@ -6,6 +6,9 @@ All notable changes are documented here. Format based on
 
 ## [Unreleased]
 
+### Added (macOS)
+- **IDE extensions:** an Extensions panel in the GitWolf IDE installs VS Code extensions from Open VSX or a `.vsix` file. Themes, snippets, language definitions, TextMate grammars (syntax colouring) and file icon themes work. Grammars can embed the languages VS Code ships with (HTML, CSS, JavaScript and more), and icon themes that use a font work as well. In the direct-download build, extensions that run code (language servers, linters, formatters) run in a separate extension host process on a bundled Node.js after you approve each one; they provide diagnostics, completion, hover, go to definition, formatting and code actions, and the Extensions panel shows what is running and which VS Code APIs were not supported (see `docs/EXTENSION-HOST.md`). Clicking an extension opens its page with README, features and changelog.
+
 ## [0.2.4] - 2026-11-28
 
 ### Added (macOS)

@@ -6,12 +6,22 @@ struct PackIcon: View {
     let path: String
     let isFolder: Bool
     var size: CGFloat = 16
+    var expanded = false
+    var allowExtensionTheme = true
 
     private var name: String { ((path.hasSuffix("/") ? String(path.dropLast()) : path) as NSString).lastPathComponent }
     private var icon: FileIcon { isFolder ? FileIcons.folderIcon(named: name) : FileIcons.icon(forPath: path) }
     private var ext: String { (name as NSString).pathExtension.lowercased() }
 
     var body: some View {
+        if allowExtensionTheme, let icon = ExtensionManager.shared.icon(themeID: EditorSettings.shared.iconThemeID, name: name, isFolder: isFolder, expanded: expanded) {
+            ThemedIcon(icon: icon, size: size)
+        } else {
+            packBody
+        }
+    }
+
+    @ViewBuilder private var packBody: some View {
         switch pack {
         case .colourful:
             FileIconView(icon: icon, size: size)

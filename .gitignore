@@ -10,3 +10,5 @@ build/signing/
 .build-appstore/
 
 apple/Resources/monaco/vs/
+apple/Resources/monaco/tm/
+apple/Resources/node/

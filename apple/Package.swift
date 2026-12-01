@@ -28,6 +28,6 @@ let package = Package(
         ], swiftSettings: appStore ? [.define("APPSTORE")] : []),
         // Release tooling: update-signing keys, signing a release archive, writing the appcast.
         .executableTarget(name: "gitwolf-release", dependencies: ["GitWolfCore"], path: "Sources/GitWolfRelease"),
-        .testTarget(name: "GitWolfCoreTests", dependencies: ["GitWolfCore"]),
+        .testTarget(name: "GitWolfCoreTests", dependencies: ["GitWolfCore"], exclude: ["Fixtures"]),
     ]
 )
